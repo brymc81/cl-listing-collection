@@ -72,7 +72,12 @@ namespace {
     }
 
     function clpc_render_property_card( array $view_model ): string {
+        $GLOBALS["cllc_test_cards"][] = $view_model;
         return '<article class="clpc-card">' . esc_html( (string) ( $view_model["address_display"] ?? "" ) ) . '</article>';
+    }
+
+    function wp_json_encode( $value, int $flags = 0 ): string {
+        return json_encode( $value, $flags | JSON_THROW_ON_ERROR );
     }
 
     function esc_html( $value ): string {
@@ -95,6 +100,7 @@ namespace {
     $cllc_test_response = null;
     function cllc_fetch_listings( array $filters ): array {
         global $cllc_test_filters, $cllc_test_response;
+        $GLOBALS["cllc_test_requests"][] = $filters;
         $cllc_test_filters = $filters;
         if ( is_array( $cllc_test_response ) ) {
             return $cllc_test_response;
@@ -126,6 +132,8 @@ namespace {
         global $cllc_test_filters, $cllc_test_response;
         $cllc_test_filters = null;
         $cllc_test_response = $response;
+        $GLOBALS["cllc_test_requests"] = [];
+        $GLOBALS["cllc_test_cards"] = [];
         $element->settings = $settings;
         ob_start();
         $element->render();
@@ -313,6 +321,83 @@ namespace {
     assert_true(
         is_array( $filters ) && str_contains( $html, "No listings available." ),
         "Topic SSR: matching scope with zero results remains the normal empty state"
+    );
+
+    $canonical_settings = [
+        "geo_shape_id_input" => "downtown_charleston__ansonborough",
+        "structured_data_mode" => "itemlist",
+    ];
+    $unavailable_markup = '<div class="cl-listing-collection__empty">Listings are currently unavailable.</div>';
+    $empty_markup = '<div class="cl-listing-collection__empty">No listings available.</div>';
+    foreach ( [
+        "failed request with returned items" => [ "error" => true, "items" => [ $topic_listing ] ],
+        "recognized engine_error with returned items" => [ "error" => false, "state" => "engine_error", "items" => [ $topic_listing ] ],
+    ] as $case => $response ) {
+        [ $filters, $html ] = render_with_settings( $element, $canonical_settings, $response );
+        assert_true( $html === $unavailable_markup && $cllc_test_cards === [], "SSR: " . $case . " emits only the unavailable message" );
+        assert_true(
+            ( $filters["geo_shape_id"] ?? null ) === $canonical_settings["geo_shape_id_input"]
+                && $cllc_test_requests === [ $filters ],
+            "SSR: " . $case . " makes one scoped request without retry"
+        );
+    }
+
+    [ , $html ] = render_with_settings( $element, $canonical_settings, [ "items" => [], "error" => false ] );
+    assert_true( $html === $empty_markup && $cllc_test_cards === [], "SSR: successful zero matches emit only the empty message" );
+
+    [ , $html ] = render_with_settings( $element, [
+        "location_source" => "topic",
+        "topic_id_input" => "short-term-rentals",
+        "topic_mode" => "selected_feature",
+        "topic_feature_id_input" => "str1",
+        "structured_data_mode" => "itemlist",
+    ], [
+        "items" => [ $topic_listing ],
+        "meta" => [ "applied_geo_scope" => [
+            "kind" => "topic",
+            "topic_id" => "short-term-rentals",
+            "mode" => "selected_feature",
+            "topic_feature_id" => "str2",
+        ] ],
+        "error" => false,
+    ] );
+    assert_true( $html === $empty_markup && $cllc_test_cards === [], "SSR: mismatched topic scope still fails closed without cards or ItemList" );
+
+    $canonical_listing = $topic_listing + [
+        "listing_id" => "fixture-123",
+        "media" => [ "primary_photo" => "https://example.test/media/portrait.jpg" ],
+    ];
+    $canonical_listing["compliance"] = [
+        "listing_firm_name" => "Fixture Realty",
+        "idx_icon_url" => "https://example.test/media/idx.svg",
+    ];
+    $missing_route = [ "listing_id" => "fixture-456", "address" => [ "display" => "Missing canonical route" ] ];
+    [ , $html ] = render_with_settings( $element, $canonical_settings, [
+        "items" => [ $canonical_listing, $missing_route ],
+        "error" => false,
+    ] );
+    $card = $cllc_test_cards[0] ?? [];
+    assert_true(
+        count( $cllc_test_cards ) === 1
+            && str_contains( $html, 'class="clpc-card">123 Canonical Street</article>' )
+            && ( $card["detail_url"] ?? null ) === $canonical_listing["detail_url"],
+        "SSR: the canonical listing reaches the card renderer and a listing without a canonical route is omitted"
+    );
+    assert_true(
+        ( $card["photo_url"] ?? null ) === $canonical_listing["media"]["primary_photo"]
+            && ( $card["compliance_compact"] ?? null ) === $canonical_listing["compliance"]
+            && ( $card["compliance_listing_firm_name"] ?? null ) === "Fixture Realty"
+            && ( $card["compliance_idx_icon_url"] ?? null ) === $canonical_listing["compliance"]["idx_icon_url"],
+        "SSR: canonical media and compliance reach the shared card renderer"
+    );
+    $schema_parts = explode( '<script type="application/ld+json">', $html, 2 );
+    $schema = json_decode( explode( "</script>", $schema_parts[1] ?? "", 2 )[0], true );
+    $schema_items = $schema["itemListElement"] ?? [];
+    assert_true(
+        ( $schema["@type"] ?? null ) === "ItemList" && count( $schema_items ) === 1
+            && ( $schema_items[0]["url"] ?? null ) === $canonical_listing["detail_url"]
+            && ( $schema_items[0]["item"]["@id"] ?? null ) === $canonical_listing["detail_url"],
+        "SSR: ItemList uses only the canonical route as listing identity"
     );
 
     foreach (

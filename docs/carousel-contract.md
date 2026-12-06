@@ -162,7 +162,9 @@ Active shared card renderer:
 ## Empty, Error, and Loading States
 
 - Missing required input or unresolved canonical context must render a safe empty state.
-- Search errors must render a safe empty or error state.
+- Failed canonical listing requests render the localized “Listings are currently unavailable.” message using the existing empty-state styling, with no cards or ItemList output. This includes transport, HTTP, JSON decode and response-shape failures identified by the fetch helper, plus its recognized `engine_error` soft state.
+- Successful zero-match requests render “No listings available.” Missing input and unconfirmed topic scope retain the safe empty state.
+- Failed requests are never retried with broader criteria.
 - No fabricated placeholder listings.
 - No placeholder compliance copy.
 - Loading state is only for optional frontend enhancement and must not hide valid SSR content.

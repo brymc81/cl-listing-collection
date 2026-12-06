@@ -522,12 +522,15 @@ class Listing_Carousel_Element extends Element {
         }
 
         $response = \cllc_fetch_listings( $filters );
-        $items = isset( $response["items"] ) && is_array( $response["items"] ) ? $response["items"] : [];
+        if ( ! empty( $response["error"] ) || ( $response["state"] ?? "" ) === "engine_error" ) {
+            $this->log_warning( "Listings request failed; rendering unavailable state." );
+            $this->enqueue_assets();
+            echo '<div class="cl-listing-collection__empty">' . esc_html__( 'Listings are currently unavailable.', 'cl-listing-collection' ) . '</div>';
+            return;
+        }
 
-        if ( ! empty( $response["error"] ) ) {
-            $this->log_warning( "Listings request failed; rendering empty state." );
-            $items = [];
-        } elseif ( ! $this->response_matches_geographic_scope( $response, $geographic_scope["expected_scope"] ) ) {
+        $items = isset( $response["items"] ) && is_array( $response["items"] ) ? $response["items"] : [];
+        if ( ! $this->response_matches_geographic_scope( $response, $geographic_scope["expected_scope"] ) ) {
             $this->log_warning( "Listings response did not confirm the requested geographic scope; rendering empty state." );
             $items = [];
         }
